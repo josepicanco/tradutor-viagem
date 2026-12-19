@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Tradutor de Viagem</title>
+  <meta name="description" content="Tradutor de bolso pt-BR, es-AR e en-US, gratuito e com frases offline.">
+  <meta name="theme-color" content="#0b6e4f" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#111418" media="(prefers-color-scheme: dark)">
+  <meta name="color-scheme" content="light dark">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Tradutor">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="manifest" href="manifest.json">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="topo">
+    <h1>Tradutor de Viagem</h1>
+    <button id="btnConfig" class="icone" aria-label="Configurações">⚙️</button>
+  </header>
+
+  <div id="avisoOffline" class="aviso" hidden>
+    Sem internet. A tradução livre não funciona agora, mas as <button class="link" data-ir="frases">frases rápidas</button> funcionam.
+  </div>
+
+  <main>
+    <!-- Traduzir -->
+    <section id="aba-traduzir" class="aba ativa">
+      <div class="idiomas">
+        <select id="selOrigem" aria-label="Idioma de origem"></select>
+        <button id="btnInverter" class="icone grande" aria-label="Inverter idiomas">⇄</button>
+        <select id="selDestino" aria-label="Idioma de destino"></select>
+      </div>
+
+      <div class="entrada">
+        <textarea id="txtEntrada" rows="4" placeholder="Digite ou dite pelo teclado…" autocapitalize="sentences" enterkeyhint="go"></textarea>
+        <div class="entrada-acoes">
+          <button id="btnLimpar" class="secundario">Limpar</button>
+          <button id="btnMic" class="secundario" hidden>🎤 Falar</button>
+          <button id="btnTraduzir" class="primario">Traduzir</button>
+        </div>
+      </div>
+
+      <div id="aviso" class="aviso" hidden></div>
+
+      <div id="saidaCard" class="saida" hidden>
+        <p id="txtSaida" class="saida-texto" lang="es-AR"></p>
+        <p id="txtRio" class="nota" hidden></p>
+        <div class="saida-acoes">
+          <button id="btnOuvir" class="secundario">🔊 Ouvir</button>
+          <button id="btnCopiar" class="secundario">📋 Copiar</button>
+          <button id="btnMostrar" class="primario">⛶ Mostrar</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Frases rápidas -->
+    <section id="aba-frases" class="aba">
+      <p class="nota">Funcionam sem internet. Toque numa frase para ver grande em <strong id="nomeDestinoFrases"></strong> e ouvir.</p>
+      <div id="categorias" class="categorias"></div>
+      <div id="listaFrases" hidden>
+        <button id="btnVoltarCat" class="secundario">← Categorias</button>
+        <h2 id="tituloCat"></h2>
+        <p id="notaCat" class="nota destaque" hidden></p>
+        <ul id="frases" class="lista"></ul>
+      </div>
+    </section>
+
+    <!-- Histórico -->
+    <section id="aba-historico" class="aba">
+      <p class="nota">Últimas 30 traduções, guardadas só neste aparelho.</p>
+      <ul id="historico" class="lista"></ul>
+      <p id="historicoVazio" class="nota">Nada por aqui ainda.</p>
+    </section>
+  </main>
+
+  <nav class="abas" aria-label="Seções">
+    <button data-ir="traduzir" class="ativa"><span>🌐</span>Traduzir</button>
+    <button data-ir="frases"><span>⚡</span>Frases</button>
+    <button data-ir="historico"><span>🕘</span>Histórico</button>
+  </nav>
+
+  <!-- Tela cheia para mostrar à outra pessoa -->
+  <div id="telaCheia" class="tela-cheia" hidden>
+    <p id="telaCheiaTexto"></p>
+    <p id="telaCheiaOrigem" class="tela-cheia-origem"></p>
+    <div class="tela-cheia-acoes">
+      <button id="btnTelaOuvir" class="secundario">🔊 Ouvir</button>
+      <button id="btnTelaGirar" class="secundario">↻ Girar</button>
+      <button id="btnTelaFechar" class="primario">Fechar</button>
+    </div>
+  </div>
+
+  <!-- Configurações -->
+  <dialog id="dlgConfig">
+    <form method="dialog" class="config">
+      <h2>Configurações</h2>
+
+      <label class="campo">
+        Seu e-mail (opcional)
+        <input id="cfgEmail" type="email" inputmode="email" autocomplete="email" placeholder="voce@exemplo.com">
+        <small>O MyMemory aumenta o limite diário gratuito (de ~5 mil para ~50 mil caracteres) quando recebe um e-mail. Fica salvo só neste aparelho.</small>
+      </label>
+
+      <label class="campo linha">
+        <input id="cfgAutoFala" type="checkbox">
+        Falar automaticamente depois de traduzir
+      </label>
+
+      <label class="campo linha">
+        <input id="cfgRio" type="checkbox">
+        Aplicar camada rioplatense no espanhol (vos, frutilla, colectivo…)
+      </label>
+
+      <h3>Vozes</h3>
+      <div id="cfgVozes"></div>
+      <small>As vozes são as do próprio iPhone. Para baixar vozes melhores: Ajustes › Acessibilidade › Conteúdo Falado › Vozes.</small>
+
+      <h3>Dados</h3>
+      <button type="button" id="cfgLimparHist" class="secundario">Apagar histórico</button>
+
+      <div class="config-acoes">
+        <button value="ok" class="primario">Fechar</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div id="toast" class="toast" hidden></div>
+
+  <script src="rioplatense.js"></script>
+  <script src="frases.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

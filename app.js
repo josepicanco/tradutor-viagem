@@ -1,0 +1,465 @@
+(function () {
+  'use strict';
+
+  const IDIOMAS = {
+    'pt-BR': { nome: 'Português', bandeira: '🇧🇷' },
+    'es-AR': { nome: 'Espanhol', bandeira: '🇦🇷' },
+    'en-US': { nome: 'Inglês', bandeira: '🇺🇸' }
+  };
+  // Ordem de preferência de voz por idioma
+  const PREF_VOZ = {
+    'es-AR': ['es-AR', 'es-US', 'es-MX', 'es-'],
+    'en-US': ['en-US', 'en-'],
+    'pt-BR': ['pt-BR', 'pt-']
+  };
+  const MAX_HIST = 30;
+  const MAX_CHARS = 500; // limite por pedido do MyMemory
+
+  const $ = (id) => document.getElementById(id);
+  const el = {
+    origem: $('selOrigem'), destino: $('selDestino'), inverter: $('btnInverter'),
+    entrada: $('txtEntrada'), limpar: $('btnLimpar'), mic: $('btnMic'), traduzir: $('btnTraduzir'),
+    aviso: $('aviso'), avisoOffline: $('avisoOffline'),
+    saidaCard: $('saidaCard'), saida: $('txtSaida'), rio: $('txtRio'),
+    ouvir: $('btnOuvir'), copiar: $('btnCopiar'), mostrar: $('btnMostrar'),
+    tela: $('telaCheia'), telaTexto: $('telaCheiaTexto'), telaOrigem: $('telaCheiaOrigem'),
+    telaOuvir: $('btnTelaOuvir'), telaGirar: $('btnTelaGirar'), telaFechar: $('btnTelaFechar'),
+    categorias: $('categorias'), listaFrases: $('listaFrases'), frases: $('frases'),
+    tituloCat: $('tituloCat'), notaCat: $('notaCat'), voltarCat: $('btnVoltarCat'),
+    nomeDestinoFrases: $('nomeDestinoFrases'),
+    historico: $('historico'), historicoVazio: $('historicoVazio'),
+    dlg: $('dlgConfig'), btnConfig: $('btnConfig'),
+    cfgEmail: $('cfgEmail'), cfgAutoFala: $('cfgAutoFala'), cfgRio: $('cfgRio'),
+    cfgVozes: $('cfgVozes'), cfgLimparHist: $('cfgLimparHist'),
+    toast: $('toast')
+  };
+
+  // ---------- Estado salvo ----------
+  const lerJSON = (k, padrao) => {
+    try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : padrao; } catch (e) { return padrao; }
+  };
+  const salvarJSON = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* cheio */ } };
+
+  const cfg = Object.assign({
+    origem: 'pt-BR', destino: 'es-AR', email: '', autoFala: true, rio: true, vozes: {}
+  }, lerJSON('tv.cfg', {}));
+  let historico = lerJSON('tv.hist', []);
+  const salvarCfg = () => salvarJSON('tv.cfg', cfg);
+
+  // Último texto mostrado (para Ouvir / Mostrar / Copiar)
+  let atual = { texto: '', lang: cfg.destino, origem: '' };
+
+  // ---------- Utilidades ----------
+  let toastTimer;
+  function toast(msg) {
+    el.toast.textContent = msg;
+    el.toast.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { el.toast.hidden = true; }, 1800);
+  }
+  function aviso(msg) {
+    el.aviso.innerHTML = msg || '';
+    el.aviso.hidden = !msg;
+  }
+  function decodificarHTML(s) {
+    const t = document.createElement('textarea');
+    t.innerHTML = s;
+    return t.value;
+  }
+  async function copiar(texto) {
+    try {
+      await navigator.clipboard.writeText(texto);
+      toast('Copiado');
+    } catch (e) {
+      const t = document.createElement('textarea');
+      t.value = texto; document.body.appendChild(t); t.select();
+      try { document.execCommand('copy'); toast('Copiado'); } catch (e2) { toast('Não consegui copiar'); }
+      t.remove();
+    }
+  }
+
+  // ---------- Idiomas ----------
+  function preencherSelects() {
+    for (const sel of [el.origem, el.destino]) {
+      sel.innerHTML = '';
+      for (const [cod, info] of Object.entries(IDIOMAS)) {
+        const o = document.createElement('option');
+        o.value = cod; o.textContent = info.bandeira + ' ' + info.nome;
+        sel.appendChild(o);
+      }
+    }
+    el.origem.value = cfg.origem;
+    el.destino.value = cfg.destino;
+    atualizarIdiomas();
+  }
+  function atualizarIdiomas() {
+    el.nomeDestinoFrases.textContent = IDIOMAS[cfg.destino].nome;
+    el.entrada.lang = cfg.origem;
+    el.saida.lang = cfg.destino;
+    if (reconhecimento) reconhecimento.lang = cfg.origem;
+  }
+  function inverter() {
+    [cfg.origem, cfg.destino] = [cfg.destino, cfg.origem];
+    el.origem.value = cfg.origem; el.destino.value = cfg.destino;
+    if (atual.texto && !el.saidaCard.hidden) {
+      el.entrada.value = atual.texto;
+      el.saidaCard.hidden = true;
+    }
+    salvarCfg(); atualizarIdiomas();
+  }
+  el.origem.addEventListener('change', () => {
+    if (el.origem.value === cfg.destino) { cfg.destino = cfg.origem; el.destino.value = cfg.destino; }
+    cfg.origem = el.origem.value; salvarCfg(); atualizarIdiomas();
+  });
+  el.destino.addEventListener('change', () => {
+    if (el.destino.value === cfg.origem) { cfg.origem = cfg.destino; el.origem.value = cfg.origem; }
+    cfg.destino = el.destino.value; salvarCfg(); atualizarIdiomas();
+    renderFrasesAtuais();
+  });
+  el.inverter.addEventListener('click', inverter);
+
+  // ---------- Voz (speechSynthesis) ----------
+  const temFala = 'speechSynthesis' in window;
+  let vozes = [];
+  const normLang = (l) => (l || '').replace('_', '-');
+
+  function carregarVozes() {
+    if (!temFala) return;
+    vozes = speechSynthesis.getVoices();
+    renderVozesConfig();
+  }
+  function vozesDoIdioma(lang) {
+    const base = lang.slice(0, 2).toLowerCase();
+    return vozes.filter(v => normLang(v.lang).toLowerCase().startsWith(base));
+  }
+  function vozPara(lang) {
+    const escolhida = cfg.vozes[lang];
+    if (escolhida) {
+      const v = vozes.find(x => x.voiceURI === escolhida);
+      if (v) return v;
+    }
+    for (const pref of PREF_VOZ[lang] || [lang]) {
+      const p = pref.toLowerCase();
+      const cand = vozes.filter(v => {
+        const l = normLang(v.lang).toLowerCase();
+        return p.endsWith('-') ? l.startsWith(p) : l === p;
+      });
+      if (cand.length) return cand.find(v => v.localService) || cand[0];
+    }
+    return null;
+  }
+  let falaDesbloqueada = false;
+  function desbloquearFala() {
+    // O iOS só libera a fala a partir de um toque do usuário: uma frase vazia resolve.
+    if (!temFala || falaDesbloqueada) return;
+    try {
+      const u = new SpeechSynthesisUtterance(' ');
+      u.volume = 0;
+      speechSynthesis.speak(u);
+      falaDesbloqueada = true;
+    } catch (e) { /* ignora */ }
+  }
+  function falar(texto, lang) {
+    if (!temFala || !texto) { if (!temFala) toast('Este navegador não fala'); return; }
+    speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(texto);
+    const v = vozPara(lang);
+    u.lang = v ? v.lang : lang;
+    if (v) u.voice = v;
+    u.rate = 0.9;
+    speechSynthesis.speak(u);
+  }
+  if (temFala) {
+    carregarVozes();
+    speechSynthesis.addEventListener ? speechSynthesis.addEventListener('voiceschanged', carregarVozes)
+      : (speechSynthesis.onvoiceschanged = carregarVozes);
+  }
+
+  // ---------- Microfone (SpeechRecognition) ----------
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  let reconhecimento = null;
+  let gravando = false;
+  if (SR) {
+    reconhecimento = new SR();
+    reconhecimento.lang = cfg.origem;
+    reconhecimento.interimResults = true;
+    reconhecimento.continuous = false;
+    let base = '';
+    reconhecimento.onstart = () => {
+      gravando = true; base = el.entrada.value ? el.entrada.value.trim() + ' ' : '';
+      el.mic.classList.add('gravando'); el.mic.textContent = '⏹ Parar';
+    };
+    reconhecimento.onresult = (ev) => {
+      let txt = '';
+      for (let i = 0; i < ev.results.length; i++) txt += ev.results[i][0].transcript;
+      el.entrada.value = base + txt;
+    };
+    reconhecimento.onerror = (ev) => {
+      if (ev.error === 'not-allowed' || ev.error === 'service-not-allowed') {
+        toast('Microfone sem permissão');
+      } else if (ev.error !== 'no-speech' && ev.error !== 'aborted') {
+        toast('Microfone: ' + ev.error);
+      }
+    };
+    reconhecimento.onend = () => {
+      const estava = gravando;
+      gravando = false;
+      el.mic.classList.remove('gravando'); el.mic.textContent = '🎤 Falar';
+      if (estava && el.entrada.value.trim()) traduzir();
+    };
+    el.mic.hidden = false;
+    el.mic.addEventListener('click', () => {
+      desbloquearFala();
+      if (gravando) { reconhecimento.stop(); return; }
+      try { reconhecimento.lang = cfg.origem; reconhecimento.start(); } catch (e) { /* já ativo */ }
+    });
+  }
+
+  // ---------- Tradução ----------
+  let traduzindo = false;
+  async function traduzir() {
+    const texto = el.entrada.value.trim();
+    if (!texto || traduzindo) return;
+    aviso('');
+    if (!navigator.onLine) {
+      aviso('Sem internet. Use as <button class="link" data-ir="frases">frases rápidas</button>, que funcionam offline.');
+      return;
+    }
+    if (texto.length > MAX_CHARS) {
+      aviso('Texto longo demais: o MyMemory aceita até ' + MAX_CHARS + ' caracteres por vez. Divida em partes.');
+      return;
+    }
+    const de = cfg.origem, para = cfg.destino;
+    const params = new URLSearchParams({ q: texto, langpair: de + '|' + para });
+    if (cfg.email) params.set('de', cfg.email);
+
+    traduzindo = true;
+    el.traduzir.disabled = true; el.traduzir.textContent = 'Traduzindo…';
+    try {
+      const resp = await fetch('https://api.mymemory.translated.net/get?' + params.toString());
+      const dados = await resp.json().catch(() => null);
+      const detalhes = dados && String(dados.responseDetails || '');
+      if (resp.status === 429 || (dados && dados.quotaFinished) || /MYMEMORY WARNING|QUOTA/i.test(detalhes)) {
+        aviso('O limite diário gratuito do MyMemory acabou. 😕 ' +
+          (cfg.email ? 'Ele volta amanhã.' : 'Informe seu e-mail nas Configurações (⚙️) para ganhar um limite maior, ou tente amanhã.') +
+          ' As <button class="link" data-ir="frases">frases rápidas</button> continuam funcionando.');
+        return;
+      }
+      if (!resp.ok || !dados || Number(dados.responseStatus) !== 200 || !dados.responseData) {
+        aviso('Não consegui traduzir agora (' + (detalhes || ('erro ' + resp.status)) + '). Tente de novo.');
+        return;
+      }
+      const bruto = decodificarHTML(dados.responseData.translatedText || '');
+      let final = bruto, trocas = [];
+      if (para === 'es-AR' && cfg.rio && window.Rioplatense) {
+        const r = window.Rioplatense.aplicar(bruto);
+        final = r.texto; trocas = r.trocas;
+      }
+      mostrarResultado(texto, final, de, para, trocas);
+      adicionarHistorico({ de, para, orig: texto, trad: final, ts: Date.now() });
+      if (cfg.autoFala) falar(final, para);
+    } catch (e) {
+      aviso(navigator.onLine
+        ? 'Falha de conexão com o tradutor. Tente de novo.'
+        : 'Sem internet. Use as <button class="link" data-ir="frases">frases rápidas</button>.');
+    } finally {
+      traduzindo = false;
+      el.traduzir.disabled = false; el.traduzir.textContent = 'Traduzir';
+    }
+  }
+
+  function mostrarResultado(orig, trad, de, para, trocas) {
+    atual = { texto: trad, lang: para, origem: orig };
+    el.saida.textContent = trad;
+    el.saida.lang = para;
+    el.saidaCard.hidden = false;
+    if (trocas && trocas.length) {
+      el.rio.textContent = '🇦🇷 Ajuste rioplatense: ' + trocas.map(t => t.de + ' → ' + t.para).join(', ');
+      el.rio.hidden = false;
+    } else {
+      el.rio.hidden = true;
+    }
+  }
+
+  el.traduzir.addEventListener('click', () => { desbloquearFala(); traduzir(); });
+  el.entrada.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); desbloquearFala(); traduzir(); }
+  });
+  el.limpar.addEventListener('click', () => {
+    el.entrada.value = ''; el.saidaCard.hidden = true; aviso(''); el.entrada.focus();
+  });
+  el.ouvir.addEventListener('click', () => falar(atual.texto, atual.lang));
+  el.copiar.addEventListener('click', () => copiar(atual.texto));
+  el.mostrar.addEventListener('click', () => abrirTelaCheia(atual.texto, atual.lang, atual.origem));
+
+  // ---------- Tela cheia ----------
+  function abrirTelaCheia(texto, lang, origem) {
+    if (!texto) return;
+    atual = { texto, lang, origem: origem || '' };
+    el.telaTexto.textContent = texto;
+    el.telaTexto.lang = lang;
+    el.telaOrigem.textContent = origem || '';
+    el.tela.classList.remove('girado');
+    el.tela.hidden = false;
+    if (navigator.wakeLock) navigator.wakeLock.request('screen').then(w => { wake = w; }).catch(() => {});
+  }
+  let wake = null;
+  function fecharTelaCheia() {
+    el.tela.hidden = true;
+    if (wake) { wake.release().catch(() => {}); wake = null; }
+  }
+  el.telaFechar.addEventListener('click', fecharTelaCheia);
+  el.telaOuvir.addEventListener('click', () => falar(atual.texto, atual.lang));
+  el.telaGirar.addEventListener('click', () => el.tela.classList.toggle('girado'));
+
+  // ---------- Frases rápidas ----------
+  let categoriaAtual = null;
+  function renderCategorias() {
+    el.categorias.innerHTML = '';
+    for (const cat of window.FRASES) {
+      const b = document.createElement('button');
+      b.innerHTML = '<span></span>';
+      b.firstChild.textContent = cat.icone;
+      b.appendChild(document.createTextNode(cat.nome));
+      b.addEventListener('click', () => abrirCategoria(cat));
+      el.categorias.appendChild(b);
+    }
+  }
+  function abrirCategoria(cat) {
+    categoriaAtual = cat;
+    el.categorias.hidden = true;
+    el.listaFrases.hidden = false;
+    el.tituloCat.textContent = cat.icone + ' ' + cat.nome;
+    el.notaCat.textContent = cat.nota || '';
+    el.notaCat.hidden = !cat.nota;
+    renderFrasesAtuais();
+    window.scrollTo(0, 0);
+  }
+  function renderFrasesAtuais() {
+    if (!categoriaAtual) return;
+    el.frases.innerHTML = '';
+    for (const fr of categoriaAtual.frases) {
+      const li = document.createElement('li');
+      const b = document.createElement('button');
+      b.className = 'frase';
+      const s = document.createElement('strong'); s.textContent = fr[cfg.destino]; s.lang = cfg.destino;
+      const sm = document.createElement('small'); sm.textContent = fr[cfg.origem];
+      b.append(s, sm);
+      b.addEventListener('click', () => {
+        desbloquearFala();
+        abrirTelaCheia(fr[cfg.destino], cfg.destino, fr[cfg.origem]);
+        falar(fr[cfg.destino], cfg.destino);
+      });
+      li.appendChild(b);
+      el.frases.appendChild(li);
+    }
+  }
+  el.voltarCat.addEventListener('click', () => {
+    categoriaAtual = null; el.listaFrases.hidden = true; el.categorias.hidden = false;
+  });
+
+  // ---------- Histórico ----------
+  function adicionarHistorico(item) {
+    historico.unshift(item);
+    historico = historico.slice(0, MAX_HIST);
+    salvarJSON('tv.hist', historico);
+    renderHistorico();
+  }
+  function renderHistorico() {
+    el.historico.innerHTML = '';
+    el.historicoVazio.hidden = historico.length > 0;
+    for (const h of historico) {
+      const li = document.createElement('li');
+      li.className = 'hist';
+      const o = document.createElement('p'); o.className = 'orig';
+      o.textContent = (IDIOMAS[h.de] ? IDIOMAS[h.de].bandeira : '') + ' ' + h.orig;
+      const t = document.createElement('p'); t.className = 'trad'; t.lang = h.para;
+      t.textContent = (IDIOMAS[h.para] ? IDIOMAS[h.para].bandeira : '') + ' ' + h.trad;
+      const a = document.createElement('div'); a.className = 'acoes';
+      const bOuvir = document.createElement('button'); bOuvir.className = 'secundario'; bOuvir.textContent = '🔊 Ouvir';
+      bOuvir.addEventListener('click', () => falar(h.trad, h.para));
+      const bCopiar = document.createElement('button'); bCopiar.className = 'secundario'; bCopiar.textContent = '📋 Copiar';
+      bCopiar.addEventListener('click', () => copiar(h.trad));
+      const bMostrar = document.createElement('button'); bMostrar.className = 'secundario'; bMostrar.textContent = '⛶ Mostrar';
+      bMostrar.addEventListener('click', () => abrirTelaCheia(h.trad, h.para, h.orig));
+      a.append(bOuvir, bCopiar, bMostrar);
+      li.append(o, t, a);
+      el.historico.appendChild(li);
+    }
+  }
+
+  // ---------- Abas ----------
+  function irPara(aba) {
+    document.querySelectorAll('.aba').forEach(s => s.classList.toggle('ativa', s.id === 'aba-' + aba));
+    document.querySelectorAll('.abas button').forEach(b => b.classList.toggle('ativa', b.dataset.ir === aba));
+    window.scrollTo(0, 0);
+  }
+  document.addEventListener('click', (e) => {
+    const alvo = e.target.closest('[data-ir]');
+    if (alvo) irPara(alvo.dataset.ir);
+  });
+
+  // ---------- Configurações ----------
+  function renderVozesConfig() {
+    el.cfgVozes.innerHTML = '';
+    if (!temFala) { el.cfgVozes.textContent = 'Este navegador não tem síntese de voz.'; return; }
+    for (const [lang, info] of Object.entries(IDIOMAS)) {
+      const box = document.createElement('div'); box.className = 'voz';
+      const usada = vozPara(lang);
+      const titulo = document.createElement('label');
+      titulo.textContent = info.bandeira + ' ' + info.nome + ' — em uso: ' + (usada ? usada.name + ' (' + normLang(usada.lang) + ')' : 'nenhuma voz encontrada');
+      const linha = document.createElement('div'); linha.className = 'voz-linha';
+      const sel = document.createElement('select');
+      const auto = document.createElement('option'); auto.value = ''; auto.textContent = 'Automática';
+      sel.appendChild(auto);
+      for (const v of vozesDoIdioma(lang)) {
+        const o = document.createElement('option');
+        o.value = v.voiceURI; o.textContent = v.name + ' (' + normLang(v.lang) + ')';
+        sel.appendChild(o);
+      }
+      sel.value = cfg.vozes[lang] || '';
+      sel.addEventListener('change', () => {
+        if (sel.value) cfg.vozes[lang] = sel.value; else delete cfg.vozes[lang];
+        salvarCfg(); renderVozesConfig();
+      });
+      const teste = document.createElement('button'); teste.type = 'button'; teste.className = 'secundario'; teste.textContent = '▶︎';
+      teste.setAttribute('aria-label', 'Testar voz');
+      teste.addEventListener('click', () => {
+        const amostra = { 'pt-BR': 'Olá! Tudo bem?', 'es-AR': '¡Hola! ¿Cómo andás?', 'en-US': 'Hello! How are you?' };
+        falar(amostra[lang], lang);
+      });
+      linha.append(sel, teste);
+      box.append(titulo, linha);
+      el.cfgVozes.appendChild(box);
+    }
+  }
+  el.btnConfig.addEventListener('click', () => {
+    el.cfgEmail.value = cfg.email;
+    el.cfgAutoFala.checked = cfg.autoFala;
+    el.cfgRio.checked = cfg.rio;
+    carregarVozes();
+    if (el.dlg.showModal) el.dlg.showModal(); else el.dlg.setAttribute('open', '');
+  });
+  el.cfgEmail.addEventListener('change', () => { cfg.email = el.cfgEmail.value.trim(); salvarCfg(); });
+  el.cfgAutoFala.addEventListener('change', () => { cfg.autoFala = el.cfgAutoFala.checked; salvarCfg(); });
+  el.cfgRio.addEventListener('change', () => { cfg.rio = el.cfgRio.checked; salvarCfg(); });
+  el.dlg.addEventListener('close', () => { cfg.email = el.cfgEmail.value.trim(); salvarCfg(); });
+  el.cfgLimparHist.addEventListener('click', () => {
+    if (confirm('Apagar todo o histórico?')) { historico = []; salvarJSON('tv.hist', historico); renderHistorico(); toast('Histórico apagado'); }
+  });
+
+  // ---------- Online / offline ----------
+  function atualizarRede() { el.avisoOffline.hidden = navigator.onLine; }
+  window.addEventListener('online', atualizarRede);
+  window.addEventListener('offline', atualizarRede);
+
+  // ---------- Início ----------
+  preencherSelects();
+  renderCategorias();
+  renderHistorico();
+  atualizarRede();
+
+  if ('serviceWorker' in navigator) {
+    window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
+  }
+})();
