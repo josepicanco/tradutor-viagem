@@ -12,7 +12,7 @@
     'en-US': ['en-US', 'en-'],
     'pt-BR': ['pt-BR', 'pt-']
   };
-  const VERSAO_APP = 'v4';
+  const VERSAO_APP = 'v5';
   const MAX_HIST = 30;
   const MAX_CHARS = 500; // limite por pedido do MyMemory
 
@@ -122,12 +122,24 @@
   // ---------- Voz (speechSynthesis) ----------
   const temFala = 'speechSynthesis' in window;
   let vozes = [];
+  let detalhesAbertos = false;
   const normLang = (l) => (l || '').replace('_', '-');
 
-  function carregarVozes() {
+  // O Safari do iPhone entrega a lista de vozes aos poucos (e nem sempre avisa):
+  // pergunta de novo por alguns segundos até a lista parar de crescer.
+  let tentativasVoz = 0, timerVoz = null;
+  function carregarVozes(reiniciar) {
     if (!temFala) return;
-    vozes = speechSynthesis.getVoices();
-    renderVozesConfig();
+    if (reiniciar) tentativasVoz = 0;
+    const antes = vozes.length;
+    vozes = speechSynthesis.getVoices() || [];
+    // Só redesenha quando a lista mudou (não fecha uma lista de escolha aberta).
+    if (reiniciar !== false || vozes.length !== antes) renderVozesConfig();
+    clearTimeout(timerVoz);
+    if (tentativasVoz < 24 && (vozes.length === 0 || vozes.length !== antes || tentativasVoz < 8)) {
+      tentativasVoz++;
+      timerVoz = setTimeout(() => carregarVozes(false), 250);
+    }
   }
   function vozesDoIdioma(lang) {
     const base = lang.slice(0, 2).toLowerCase();
@@ -136,7 +148,8 @@
   function vozPara(lang) {
     const escolhida = cfg.vozes[lang];
     if (escolhida) {
-      const v = vozes.find(x => x.voiceURI === escolhida);
+      const v = vozes.find(x => x.voiceURI === escolhida) ||
+        vozes.find(x => (x.name + '|' + normLang(x.lang)) === (cfg.vozesNome || {})[lang]);
       if (v) return v;
     }
     for (const pref of PREF_VOZ[lang] || [lang]) {
@@ -522,10 +535,23 @@
         o.value = v.voiceURI; o.textContent = v.name + ' (' + normLang(v.lang) + ')';
         sel.appendChild(o);
       }
-      sel.value = cfg.vozes[lang] || '';
+      // Voz escolhida que o iPhone ainda não entregou: continua aparecendo selecionada.
+      const salva = cfg.vozes[lang];
+      if (salva && ![...sel.options].some(o => o.value === salva)) {
+        const o = document.createElement('option');
+        o.value = salva;
+        o.textContent = ((cfg.vozesNome || {})[lang] || salva).split('|')[0] + ' (carregando…)';
+        sel.appendChild(o);
+      }
+      sel.value = salva || '';
       sel.addEventListener('change', () => {
-        if (sel.value) cfg.vozes[lang] = sel.value; else delete cfg.vozes[lang];
-        salvarCfg(); renderVozesConfig();
+        cfg.vozesNome = cfg.vozesNome || {};
+        if (sel.value) {
+          cfg.vozes[lang] = sel.value;
+          const v = vozes.find(x => x.voiceURI === sel.value);
+          if (v) cfg.vozesNome[lang] = v.name + '|' + normLang(v.lang);
+        } else { delete cfg.vozes[lang]; delete cfg.vozesNome[lang]; }
+        salvarCfg(); toast('Voz salva'); renderVozesConfig();
       });
       const teste = document.createElement('button'); teste.type = 'button'; teste.className = 'secundario'; teste.textContent = '▶︎';
       teste.setAttribute('aria-label', 'Testar voz');
@@ -537,19 +563,34 @@
       box.append(titulo, linha);
       el.cfgVozes.appendChild(box);
     }
+    const esp = vozesDoIdioma('es-AR').length;
+    const det = document.createElement('details');
+    const sum = document.createElement('summary');
+    sum.textContent = 'O aparelho entregou ' + vozes.length + ' vozes ao app (' + esp + ' em espanhol). Ver todas';
+    det.appendChild(sum);
+    const ul = document.createElement('ul'); ul.className = 'todas-vozes';
+    for (const v of vozes.slice().sort((a, b) => normLang(a.lang).localeCompare(normLang(b.lang)))) {
+      const li = document.createElement('li');
+      li.textContent = normLang(v.lang) + ' — ' + v.name + (v.localService ? '' : ' (online)');
+      ul.appendChild(li);
+    }
+    det.appendChild(ul);
+    det.open = detalhesAbertos;
+    det.addEventListener('toggle', () => { detalhesAbertos = det.open; });
+    el.cfgVozes.appendChild(det);
   }
   el.btnConfig.addEventListener('click', () => {
     el.cfgEmail.value = cfg.email;
     el.cfgAutoFala.checked = cfg.autoFala;
     el.cfgRio.checked = cfg.rio;
     el.cfgMotor.value = cfg.motor;
-    carregarVozes();
+    carregarVozes(true);
     if (el.dlg.showModal) el.dlg.showModal(); else el.dlg.setAttribute('open', '');
   });
   el.cfgEmail.addEventListener('change', () => { cfg.email = el.cfgEmail.value.trim(); salvarCfg(); });
-  el.cfgAutoFala.addEventListener('change', () => { cfg.autoFala = el.cfgAutoFala.checked; salvarCfg(); });
-  el.cfgRio.addEventListener('change', () => { cfg.rio = el.cfgRio.checked; salvarCfg(); });
-  el.cfgMotor.addEventListener('change', () => { cfg.motor = el.cfgMotor.value; salvarCfg(); });
+  el.cfgAutoFala.addEventListener('change', () => { cfg.autoFala = el.cfgAutoFala.checked; salvarCfg(); toast('Salvo'); });
+  el.cfgRio.addEventListener('change', () => { cfg.rio = el.cfgRio.checked; salvarCfg(); toast('Salvo'); });
+  el.cfgMotor.addEventListener('change', () => { cfg.motor = el.cfgMotor.value; salvarCfg(); toast('Salvo'); });
   el.dlg.addEventListener('close', () => { cfg.email = el.cfgEmail.value.trim(); salvarCfg(); });
   el.cfgLimparHist.addEventListener('click', () => {
     if (confirm('Apagar todo o histórico?')) { historico = []; salvarJSON('tv.hist', historico); renderHistorico(); toast('Histórico apagado'); }
@@ -562,6 +603,7 @@
 
   // ---------- Início ----------
   document.getElementById('versaoApp').textContent = VERSAO_APP;
+  try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) { /* ignora */ }
   preencherSelects();
   renderCategorias();
   renderHistorico();

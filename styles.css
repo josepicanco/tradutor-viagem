@@ -192,4 +192,7 @@ dialog::backdrop { background: rgba(0, 0, 0, .45); }
   font-weight: 600;
 }
 
+.todas-vozes { margin: 6px 0 0; padding-left: 18px; font-size: .9rem; color: var(--suave); max-height: 40dvh; overflow-y: auto; }
+summary { cursor: pointer; color: var(--suave); padding: 6px 0; }
+
 #btnMic.gravando { background: #d93838; color: #fff; }
