@@ -1,6 +1,6 @@
 // Service worker: deixa o app e as frases rápidas funcionando offline.
 // Ao mudar qualquer arquivo do app, suba a versão abaixo.
-const VERSAO = 'tradutor-v1';
+const VERSAO = 'tradutor-v2';
 const ARQUIVOS = [
   './',
   'index.html',

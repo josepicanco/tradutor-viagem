@@ -159,15 +159,46 @@
       falaDesbloqueada = true;
     } catch (e) { /* ignora */ }
   }
-  function falar(texto, lang) {
+  // Referência global: o Safari às vezes descarta a frase (e corta o som) se ninguém guardar o objeto.
+  let falaAtual = null;
+  function falar(texto, lang, semVozEscolhida) {
     if (!temFala || !texto) { if (!temFala) toast('Este navegador não fala'); return; }
-    speechSynthesis.cancel();
     const u = new SpeechSynthesisUtterance(texto);
-    const v = vozPara(lang);
-    u.lang = v ? v.lang : lang;
+    const v = semVozEscolhida ? null : vozPara(lang);
+    u.lang = v ? normLang(v.lang) : lang;
     if (v) u.voice = v;
     u.rate = 0.9;
-    speechSynthesis.speak(u);
+    u.volume = 1;
+    let comecou = false;
+    // Sem nenhum evento em 2,5 s = o Safari descartou a frase em silêncio.
+    u.onstart = () => { comecou = true; };
+    u.onend = () => { comecou = true; };
+    u.onerror = (e) => {
+      if (e.error === 'interrupted' || e.error === 'canceled') return;
+      comecou = true; // evita que o temporizador abaixo tente de novo
+      if (!semVozEscolhida && v) { falar(texto, lang, true); return; }
+      toast('Não consegui falar (' + (e.error || 'erro') + ')');
+    };
+    falaAtual = u;
+
+    const dizer = () => {
+      try { speechSynthesis.resume(); } catch (e) { /* ignora */ }
+      speechSynthesis.speak(u);
+      // Se nada começar a tocar, tenta de novo com a voz padrão do idioma e avisa.
+      setTimeout(() => {
+        if (comecou || falaAtual !== u || speechSynthesis.speaking) return;
+        if (!semVozEscolhida && v) { speechSynthesis.cancel(); setTimeout(() => falar(texto, lang, true), 150); return; }
+        toast('Sem som? Confira o volume e a chave de silencioso do iPhone');
+      }, 2500);
+    };
+    // No Safari do iPhone, speak() logo depois de cancel() é ignorado em silêncio:
+    // só cancela se algo estiver falando, e espera um instante antes de falar.
+    if (speechSynthesis.speaking || speechSynthesis.pending) {
+      speechSynthesis.cancel();
+      setTimeout(dizer, 150);
+    } else {
+      dizer();
+    }
   }
   if (temFala) {
     carregarVozes();
