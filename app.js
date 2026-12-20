@@ -12,6 +12,7 @@
     'en-US': ['en-US', 'en-'],
     'pt-BR': ['pt-BR', 'pt-']
   };
+  const VERSAO_APP = 'v3';
   const MAX_HIST = 30;
   const MAX_CHARS = 500; // limite por pedido do MyMemory
 
@@ -55,7 +56,7 @@
     el.toast.textContent = msg;
     el.toast.hidden = false;
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => { el.toast.hidden = true; }, 1800);
+    toastTimer = setTimeout(() => { el.toast.hidden = true; }, 3500);
   }
   function aviso(msg) {
     el.aviso.innerHTML = msg || '';
@@ -162,7 +163,9 @@
   // Referência global: o Safari às vezes descarta a frase (e corta o som) se ninguém guardar o objeto.
   let falaAtual = null;
   function falar(texto, lang, semVozEscolhida) {
-    if (!temFala || !texto) { if (!temFala) toast('Este navegador não fala'); return; }
+    if (!temFala) { toast('Este navegador não tem voz (speechSynthesis)'); return; }
+    if (!texto) { toast('Nada para ouvir'); return; }
+    if (!semVozEscolhida) toast('🔊 Preparando a voz…');
     const u = new SpeechSynthesisUtterance(texto);
     const v = semVozEscolhida ? null : vozPara(lang);
     u.lang = v ? normLang(v.lang) : lang;
@@ -171,7 +174,7 @@
     u.volume = 1;
     let comecou = false;
     // Sem nenhum evento em 2,5 s = o Safari descartou a frase em silêncio.
-    u.onstart = () => { comecou = true; };
+    u.onstart = () => { comecou = true; toast('🔊 Falando' + (v ? ' (' + v.name + ')' : '') + ' — sem som? veja a chave de silencioso'); };
     u.onend = () => { comecou = true; };
     u.onerror = (e) => {
       if (e.error === 'interrupted' || e.error === 'canceled') return;
@@ -188,7 +191,7 @@
       setTimeout(() => {
         if (comecou || falaAtual !== u || speechSynthesis.speaking) return;
         if (!semVozEscolhida && v) { speechSynthesis.cancel(); setTimeout(() => falar(texto, lang, true), 150); return; }
-        toast('Sem som? Confira o volume e a chave de silencioso do iPhone');
+        toast('A voz não começou. Abra ⚙️ › Vozes e toque em ▶︎');
       }, 2500);
     };
     // No Safari do iPhone, speak() logo depois de cancel() é ignorado em silêncio:
@@ -485,12 +488,23 @@
   window.addEventListener('offline', atualizarRede);
 
   // ---------- Início ----------
+  document.getElementById('versaoApp').textContent = VERSAO_APP;
   preencherSelects();
   renderCategorias();
   renderHistorico();
   atualizarRede();
 
   if ('serviceWorker' in navigator) {
-    window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
+    // Quando uma versão nova do app assume, recarrega uma vez para usá-la já.
+    const tinhaVersaoAntiga = !!navigator.serviceWorker.controller;
+    let recarregou = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (tinhaVersaoAntiga && !recarregou) { recarregou = true; location.reload(); }
+    });
+    window.addEventListener('load', () => {
+      navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' })
+        .then((reg) => reg.update())
+        .catch(() => {});
+    });
   }
 })();
