@@ -12,7 +12,7 @@
     'en-US': ['en-US', 'en-'],
     'pt-BR': ['pt-BR', 'pt-']
   };
-  const VERSAO_APP = 'v3';
+  const VERSAO_APP = 'v4';
   const MAX_HIST = 30;
   const MAX_CHARS = 500; // limite por pedido do MyMemory
 
@@ -30,7 +30,7 @@
     nomeDestinoFrases: $('nomeDestinoFrases'),
     historico: $('historico'), historicoVazio: $('historicoVazio'),
     dlg: $('dlgConfig'), btnConfig: $('btnConfig'),
-    cfgEmail: $('cfgEmail'), cfgAutoFala: $('cfgAutoFala'), cfgRio: $('cfgRio'),
+    cfgEmail: $('cfgEmail'), cfgAutoFala: $('cfgAutoFala'), cfgRio: $('cfgRio'), cfgMotor: $('cfgMotor'),
     cfgVozes: $('cfgVozes'), cfgLimparHist: $('cfgLimparHist'),
     toast: $('toast')
   };
@@ -42,7 +42,7 @@
   const salvarJSON = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* cheio */ } };
 
   const cfg = Object.assign({
-    origem: 'pt-BR', destino: 'es-AR', email: '', autoFala: true, rio: true, vozes: {}
+    origem: 'pt-BR', destino: 'es-AR', email: '', autoFala: true, rio: true, vozes: {}, motor: 'online'
   }, lerJSON('tv.cfg', {}));
   let historico = lerJSON('tv.hist', []);
   const salvarCfg = () => salvarJSON('tv.cfg', cfg);
@@ -150,9 +150,79 @@
     return null;
   }
   let falaDesbloqueada = false;
+  // ---------- Áudio online (Google Tradutor, gratuito, sem chave) ----------
+  // Toca num elemento <audio>: não depende do motor de voz do iPhone e toca
+  // mesmo com a chave de silencioso ligada.
+  const player = new Audio();
+  player.preload = 'auto';
+  // 0,1 s de silêncio (WAV) para liberar o player no primeiro toque
+  const SILENCIO = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=';
+  try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (e) { /* iOS 17+ */ }
+  let filaAudio = [];
+  let tocandoId = 0;
+
+  function pedacos(texto, max) {
+    // O serviço aceita frases curtas: corta nas pontuações e, se preciso, nos espaços.
+    const partes = [];
+    for (const frase of texto.match(/[^.!?¡¿;:\n]+[.!?;:\n]*|[¡¿]+[^.!?]*[.!?]*/g) || [texto]) {
+      let f = frase.trim();
+      while (f.length > max) {
+        let corte = f.lastIndexOf(' ', max);
+        if (corte < 20) corte = max;
+        partes.push(f.slice(0, corte)); f = f.slice(corte).trim();
+      }
+      if (f) partes.push(f);
+    }
+    return partes.length ? partes : [texto];
+  }
+  function urlAudio(trecho, lang) {
+    return 'https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=' +
+      encodeURIComponent(lang) + '&q=' + encodeURIComponent(trecho);
+  }
+  function falarOnline(texto, lang) {
+    const id = ++tocandoId;
+    filaAudio = pedacos(texto, 180);
+    toast('🔊 Tocando…');
+    const proximo = () => {
+      if (id !== tocandoId) return;
+      const trecho = filaAudio.shift();
+      if (!trecho) return;
+      player.src = urlAudio(trecho, lang);
+      const p = player.play();
+      if (p && p.catch) p.catch((e) => {
+        if (id !== tocandoId) return;
+        tocandoId++;
+        if (e && e.name === 'NotAllowedError') { toast('Toque em 🔊 Ouvir para tocar'); return; }
+        falarIphone(texto, lang); // sem o áudio online, usa a voz do iPhone
+      });
+    };
+    player.onended = proximo;
+    player.onerror = () => { if (id !== tocandoId) return; tocandoId++; falarIphone(texto, lang); };
+    proximo();
+  }
+  function pararAudio() {
+    tocandoId++;
+    try { player.pause(); } catch (e) { /* ignora */ }
+    if (temFala) { try { if (speechSynthesis.speaking) speechSynthesis.cancel(); } catch (e) { /* ignora */ } }
+  }
+  /** Fala o texto: áudio online quando há internet, senão a voz do iPhone. */
+  function falar(texto, lang) {
+    if (!texto) { toast('Nada para ouvir'); return; }
+    if (cfg.motor !== 'iphone' && navigator.onLine) {
+      if (temFala) { try { if (speechSynthesis.speaking) speechSynthesis.cancel(); } catch (e) { /* ignora */ } }
+      falarOnline(texto, lang);
+    } else {
+      tocandoId++; try { player.pause(); } catch (e) { /* ignora */ }
+      falarIphone(texto, lang);
+    }
+  }
+
   function desbloquearFala() {
-    // O iOS só libera a fala a partir de um toque do usuário: uma frase vazia resolve.
-    if (!temFala || falaDesbloqueada) return;
+    // O iOS só libera som a partir de um toque do usuário: toca silêncio no player
+    // e uma frase vazia na voz do iPhone.
+    if (falaDesbloqueada) return;
+    try { player.src = SILENCIO; const p = player.play(); if (p && p.catch) p.catch(() => {}); } catch (e) { /* ignora */ }
+    if (!temFala) { falaDesbloqueada = true; return; }
     try {
       const u = new SpeechSynthesisUtterance(' ');
       u.volume = 0;
@@ -162,7 +232,7 @@
   }
   // Referência global: o Safari às vezes descarta a frase (e corta o som) se ninguém guardar o objeto.
   let falaAtual = null;
-  function falar(texto, lang, semVozEscolhida) {
+  function falarIphone(texto, lang, semVozEscolhida) {
     if (!temFala) { toast('Este navegador não tem voz (speechSynthesis)'); return; }
     if (!texto) { toast('Nada para ouvir'); return; }
     if (!semVozEscolhida) toast('🔊 Preparando a voz…');
@@ -179,7 +249,7 @@
     u.onerror = (e) => {
       if (e.error === 'interrupted' || e.error === 'canceled') return;
       comecou = true; // evita que o temporizador abaixo tente de novo
-      if (!semVozEscolhida && v) { falar(texto, lang, true); return; }
+      if (!semVozEscolhida && v) { falarIphone(texto, lang, true); return; }
       toast('Não consegui falar (' + (e.error || 'erro') + ')');
     };
     falaAtual = u;
@@ -190,7 +260,7 @@
       // Se nada começar a tocar, tenta de novo com a voz padrão do idioma e avisa.
       setTimeout(() => {
         if (comecou || falaAtual !== u || speechSynthesis.speaking) return;
-        if (!semVozEscolhida && v) { speechSynthesis.cancel(); setTimeout(() => falar(texto, lang, true), 150); return; }
+        if (!semVozEscolhida && v) { speechSynthesis.cancel(); setTimeout(() => falarIphone(texto, lang, true), 150); return; }
         toast('A voz não começou. Abra ⚙️ › Vozes e toque em ▶︎');
       }, 2500);
     };
@@ -340,6 +410,7 @@
   let wake = null;
   function fecharTelaCheia() {
     el.tela.hidden = true;
+    pararAudio();
     if (wake) { wake.release().catch(() => {}); wake = null; }
   }
   el.telaFechar.addEventListener('click', fecharTelaCheia);
@@ -460,7 +531,7 @@
       teste.setAttribute('aria-label', 'Testar voz');
       teste.addEventListener('click', () => {
         const amostra = { 'pt-BR': 'Olá! Tudo bem?', 'es-AR': '¡Hola! ¿Cómo andás?', 'en-US': 'Hello! How are you?' };
-        falar(amostra[lang], lang);
+        falarIphone(amostra[lang], lang);
       });
       linha.append(sel, teste);
       box.append(titulo, linha);
@@ -471,12 +542,14 @@
     el.cfgEmail.value = cfg.email;
     el.cfgAutoFala.checked = cfg.autoFala;
     el.cfgRio.checked = cfg.rio;
+    el.cfgMotor.value = cfg.motor;
     carregarVozes();
     if (el.dlg.showModal) el.dlg.showModal(); else el.dlg.setAttribute('open', '');
   });
   el.cfgEmail.addEventListener('change', () => { cfg.email = el.cfgEmail.value.trim(); salvarCfg(); });
   el.cfgAutoFala.addEventListener('change', () => { cfg.autoFala = el.cfgAutoFala.checked; salvarCfg(); });
   el.cfgRio.addEventListener('change', () => { cfg.rio = el.cfgRio.checked; salvarCfg(); });
+  el.cfgMotor.addEventListener('change', () => { cfg.motor = el.cfgMotor.value; salvarCfg(); });
   el.dlg.addEventListener('close', () => { cfg.email = el.cfgEmail.value.trim(); salvarCfg(); });
   el.cfgLimparHist.addEventListener('click', () => {
     if (confirm('Apagar todo o histórico?')) { historico = []; salvarJSON('tv.hist', historico); renderHistorico(); toast('Histórico apagado'); }
